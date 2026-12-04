@@ -1,6 +1,7 @@
+from .errors import PascalError
 from .token import Token, TokenType
 from .lexer import Lexer
-from .nodes import BinOp, Node, Number, UnaryOP, Block
+from .nodes import Assignment, BinOp, Block, Node, Number, UnaryOP, Variable
 
 class Parser():
 
@@ -28,15 +29,27 @@ class Parser():
 
   def check_token(self, type_: TokenType):
     if self._current_token.type_ != type_:
-      raise SyntaxError(f"expected{type_.name}, got {self._current_token.type_.name} "
-                        f"at position {self._current_token.pos}")
+      expected = "';'" if type_ == TokenType.SEMICOLON else type_.name
+      raise PascalError("syntax", f"expected {expected}", self._current_token.pos)
     self._advance()
+
+  def variable(self) -> Variable:
+    token = self._current_token
+    self.check_token(TokenType.ID)
+    return Variable(token)
+
+  def assignment(self) -> Assignment:
+    target = self.variable()
+    self.check_token(TokenType.ASSIGN)
+    return Assignment(target, self.expr())
 
   def factor(self) -> Node:
     token = self._current_token
     if token.type_ == TokenType.NUMBER:
       self.check_token(TokenType.NUMBER)
       return Number(token)
+    if token.type_ == TokenType.ID:
+      return self.variable()
     if token.type_ == TokenType.OPERATOR and token.value in ("+", "-"):
       self.check_token(TokenType.OPERATOR)
       return UnaryOP(token, self.factor())
@@ -45,34 +58,32 @@ class Parser():
       result = self.expr()
       self.check_token(TokenType.RPAREN)
       return result
-    if token.type_ == TokenType.BEGIN:
-      return self.block()
-    raise SyntaxError(f"invalid factor at position {token.pos}")
+    raise PascalError("syntax", "invalid factor", token.pos)
 
   def block(self) -> Node:
     self.check_token(TokenType.BEGIN)
     statements = []
-    while self._current_token.type_ != TokenType.END:
-      statements.append(self.expr())
+    end_tokens = (TokenType.END, TokenType.DOT, TokenType.EOF)
+    while True:
+      token_type = self._current_token.type_
+      if token_type == TokenType.BEGIN:
+        statements.append(self.block())
+      elif token_type != TokenType.SEMICOLON and token_type not in end_tokens:
+        statements.append(self.assignment())
+      if self._current_token.type_ in end_tokens:
+        break
+      self.check_token(TokenType.SEMICOLON)
     self.check_token(TokenType.END)
     return Block(statements)
 
-  def pow(self) -> Node:
-    result = self.factor()
-    while(self._current_token.type_ == TokenType.OPERATOR and 
-          self._current_token.value in ("^")):
-      token = self._current_token
-      self.check_token(TokenType.OPERATOR)
-      result = BinOp(result, token, self.factor())
-    return result
-
   def term(self) -> Node:
-    result = self.pow()
+    result = self.factor()
     while (self._current_token.type_ == TokenType.OPERATOR and 
            self._current_token.value in ("*", "/")):
       token = self._current_token
       self.check_token(TokenType.OPERATOR)
-      result = BinOp(result, token, self.pow())
+      right_pos = self._current_token.pos
+      result = BinOp(result, token, self.factor(), right_pos=right_pos)
     return result
 
   def expr(self) -> Node:
@@ -91,8 +102,8 @@ class Parser():
     result = self.block()
     self.check_token(TokenType.DOT)
     if self._current_token.type_ != TokenType.EOF:
-      raise SyntaxError(f"unexpected token {self._current_token.value!r} "
-                        f"at position {self._current_token.pos}")
+      token = self._current_token
+      raise PascalError("syntax", f"unexpected token {token.value!r}", token.pos)
 
     return result
   

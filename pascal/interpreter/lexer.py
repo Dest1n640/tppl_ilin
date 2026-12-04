@@ -1,6 +1,7 @@
+from .errors import PascalError
 from .token import Token, TokenType
 
-OPERATORS = "+-*/^"
+OPERATORS = "+-*/"
 
 
 class Lexer:
@@ -41,12 +42,13 @@ class Lexer:
                 digits += 1
                 self.forward()
         if digits == 0:
-            raise SyntaxError(f"Invalid number at position {start}")
+            raise PascalError("lexical", "invalid number", start)
         return self._text[start:self._pos]
 
     def word(self):
         start = self._pos
-        while self._current_char is not None and self._current_char.isalpha():
+        while (self._current_char is not None and
+               (self._current_char.isalpha() or self._current_char == "_")):
             self.forward()
         return self._text[start:self._pos]
 
@@ -70,17 +72,23 @@ class Lexer:
         if char == ")":
             self.forward()
             return Token(TokenType.RPAREN, char, pos)
+        if self._text.startswith(":=", pos):
+            self.forward()
+            self.forward()
+            return Token(TokenType.ASSIGN, ":=", pos)
         if char == ";":
             self.forward()
             return Token(TokenType.SEMICOLON, char, pos)
-        if char.isalpha():
+        if char.isalpha() or char == "_":
             lexeme = self.word()
-            if lexeme.lower() == "begin":
+            keyword = lexeme.lower()
+            if keyword == "begin":
                 return Token(TokenType.BEGIN, lexeme, pos)
-            if lexeme.lower() == "end":
+            if keyword == "end":
                 return Token(TokenType.END, lexeme, pos)
+            return Token(TokenType.ID, lexeme, pos)
         if char == ".":
             self.forward()
             return Token(TokenType.DOT, char, pos)
 
-        raise SyntaxError(f"bad token {char!r} at position {pos}")
+        raise PascalError("lexical", f"bad token {char!r}", pos)

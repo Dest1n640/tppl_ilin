@@ -6,10 +6,12 @@ class TokenType(Enum):
     OPERATOR = auto()
     LPAREN = auto()
     RPAREN = auto()
-    SEMICOLON = auto()
     BEGIN = auto()
     END = auto()
+    SEMICOLON = auto()
     DOT = auto()
+    ID = auto()
+    ASSIGN = auto()
     EOF = auto()
 
 
