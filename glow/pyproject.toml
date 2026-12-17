@@ -1,0 +1,11 @@
+[project]
+name = "glow-interpreter"
+version = "0.1.0"
+requires-python = ">=3.12"
+
+[dependency-groups]
+dev = ["pytest", "coverage"]
+
+[tool.coverage.run]
+source = ["."]
+omit = ["main.py", "tests/*"]

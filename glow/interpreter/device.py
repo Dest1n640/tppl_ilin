@@ -1,0 +1,88 @@
+import os
+import termios
+import tty
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from select import select
+from time import monotonic
+
+
+class DeviceError(OSError):
+    """Ошибка обмена с устройством Glow."""
+
+
+@contextmanager
+def open_port(path: str) -> Iterator[int]:
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        try:
+            original = termios.tcgetattr(fd)
+            settings = termios.tcgetattr(fd)
+            tty.cfmakeraw(settings)
+            settings[2] &= ~(termios.CSTOPB | getattr(termios, "CRTSCTS", 0))
+            settings[2] |= termios.CLOCAL | termios.CREAD
+            settings[4] = settings[5] = termios.B115200
+            termios.tcsetattr(fd, termios.TCSANOW, settings)
+        except termios.error as error:
+            raise DeviceError(f"Не удалось настроить порт {path}: {error}") from error
+
+        try:
+            yield fd
+        finally:
+            with suppress(termios.error):
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+    finally:
+        os.close(fd)
+
+
+def _wait_for_port(fd: int, deadline: float, *, write: bool = False) -> None:
+    remaining = deadline - monotonic()
+    if remaining > 0:
+        readable, writable, _ = select(
+            [] if write else [fd], [fd] if write else [], [], remaining
+        )
+        if readable or writable:
+            return
+
+    operation = "отправки кадра" if write else "ответа устройства"
+    raise TimeoutError(f"Истекло время ожидания {operation}")
+
+
+def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
+    deadline = monotonic() + timeout
+    pending = memoryview(frame)
+    while pending:
+        _wait_for_port(fd, deadline, write=True)
+        try:
+            written = os.write(fd, pending)
+        except BlockingIOError:
+            continue
+        if written == 0:
+            raise DeviceError("Последовательный порт не принял кадр")
+        pending = pending[written:]
+
+    response = bytearray()
+    while True:
+        _wait_for_port(fd, deadline)
+        try:
+            char = os.read(fd, 1)
+        except BlockingIOError:
+            continue
+        if not char:
+            raise DeviceError("Последовательный порт закрылся до ответа устройства")
+
+        if char != b"\n":
+            response.extend(char)
+            if len(response) > len(b"READY\r"):
+                raise DeviceError("Слишком длинный ответ устройства")
+            continue
+
+        reply = bytes(response).removesuffix(b"\r")
+        response.clear()
+        if reply == b"READY":
+            continue
+        if reply == b"OK":
+            return
+        if reply == b"ERR":
+            raise DeviceError("Устройство вернуло ERR")
+        raise DeviceError(f"Неожиданный ответ устройства: {reply!r}")
