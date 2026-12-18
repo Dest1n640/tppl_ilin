@@ -49,19 +49,37 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all;",
-            (b"NO\n",),
+            (b"Starting...\r\n",),
             (BLACK_FRAME,),
             (),
-            "{port}: Неожиданный ответ устройства: b'NO'\n",
+            "{port}: Неожиданный ответ устройства (11 байт): b'Starting...'\n",
             id="unexpected-response",
         ),
         pytest.param(
             "leds 1; on all;",
-            (b"UNKNOWN\n",),
+            (b"X" * 256 + b"\n",),
             (BLACK_FRAME,),
             (),
-            "{port}: Слишком длинный ответ устройства\n",
+            "{port}: Неожиданный ответ устройства (256 байт): " + repr(b"X" * 256) + "\n",
+            id="response-at-limit",
+        ),
+        pytest.param(
+            "leds 1; on all;",
+            (b"\xff" + b"X" * 256,),
+            (BLACK_FRAME,),
+            (),
+            "{port}: Слишком длинный ответ устройства (лимит 256 байт). "
+            "Первые 257 байт: " + repr(b"\xff" + b"X" * 256) + "\n",
             id="overlong-response",
+        ),
+        pytest.param(
+            "leds 1; on all;",
+            (b"READYOK",),
+            (BLACK_FRAME,),
+            (),
+            "{port}: Истекло время ожидания ответа устройства. "
+            "До тайм-аута получено 7 байт без перевода строки: b'READYOK'\n",
+            id="unterminated-response",
         ),
         pytest.param(
             "leds 1; on all;",

@@ -7,6 +7,9 @@ from select import select
 from time import monotonic
 
 
+MAX_RESPONSE_BYTES = 256
+
+
 class DeviceError(OSError):
     """Ошибка обмена с устройством Glow."""
 
@@ -63,7 +66,15 @@ def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
 
     response = bytearray()
     while True:
-        _wait_for_port(fd, deadline)
+        try:
+            _wait_for_port(fd, deadline)
+        except TimeoutError as error:
+            if not response:
+                raise
+            raise TimeoutError(
+                f"{error}. До тайм-аута получено {len(response)} байт "
+                f"без перевода строки: {bytes(response)!r}"
+            ) from error
         try:
             char = os.read(fd, 1)
         except BlockingIOError:
@@ -73,8 +84,11 @@ def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
 
         if char != b"\n":
             response.extend(char)
-            if len(response) > len(b"READY\r"):
-                raise DeviceError("Слишком длинный ответ устройства")
+            if len(response) > MAX_RESPONSE_BYTES:
+                raise DeviceError(
+                    f"Слишком длинный ответ устройства (лимит {MAX_RESPONSE_BYTES} байт). "
+                    f"Первые {len(response)} байт: {bytes(response)!r}"
+                )
             continue
 
         reply = bytes(response).removesuffix(b"\r")
@@ -85,4 +99,4 @@ def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
             return
         if reply == b"ERR":
             raise DeviceError("Устройство вернуло ERR")
-        raise DeviceError(f"Неожиданный ответ устройства: {reply!r}")
+        raise DeviceError(f"Неожиданный ответ устройства ({len(reply)} байт): {reply!r}")
