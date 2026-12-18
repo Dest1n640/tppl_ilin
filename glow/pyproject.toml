@@ -4,8 +4,8 @@ version = "0.1.0"
 requires-python = ">=3.12"
 
 [dependency-groups]
-dev = ["pytest", "coverage"]
+dev = ["pytest", "coverage", "pyserial"]
 
 [tool.coverage.run]
 source = ["."]
-omit = ["main.py", "tests/*"]
+omit = ["main.py", "tests/*", "simulator.py", "client.py"]

@@ -42,13 +42,13 @@ python3.12 main.py tmp_file.glow --device /dev/ttyUSB0
 светодиоды кодируются как `000000`. Интерпретатор ждёт `OK` после каждого кадра
 и останавливается при `ERR` или тайм-ауте.
 
-Для проверки с эмулятором в Linux нужны `socat` и приложенный к заданию
-`simulator.py` с пакетом `pyserial`. Выполните команды в трёх отдельных терминалах.
-Подставьте путь к эмулятору и два порта из вывода `socat`.
+Для проверки с эмулятором в Linux и macOS нужны `socat` и `pyserial`.
+Выполните `make sync`, затем запустите команды из каталога `glow` в трёх
+отдельных терминалах. Подставьте два порта из вывода `socat`.
 
 ```bash
-socat -d -d PTY,raw,echo=0 PTY,raw,echo=0
-python3.12 /path/to/simulator.py /dev/pts/12
+socat -d -d -v PTY,raw,echo=0 PTY,raw,echo=0
+uv run python simulator.py /dev/pts/12
 make run DEVICE=/dev/pts/13
 ```
 
@@ -61,7 +61,8 @@ make coverage
 make clean
 ```
 
-`make sync` устанавливает `pytest` и `coverage` в окружение проекта.
+`make sync` устанавливает `pytest`, `coverage` и `pyserial` в окружение проекта.
 `make test` запускает тесты, а `make coverage` запускает их с измерением
-покрытия. Из отчёта исключены `main.py` и тесты. `make clean` удаляет данные
+покрытия. Из отчёта исключены `main.py`, тесты и файлы преподавателя
+`simulator.py` и `client.py`. `make clean` удаляет данные
 покрытия, а `make clean coverage` пересчитывает отчёт с нуля.
