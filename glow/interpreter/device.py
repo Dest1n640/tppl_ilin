@@ -8,6 +8,7 @@ from time import monotonic
 
 
 MAX_RESPONSE_BYTES = 256
+STARTUP_TIMEOUT = 2.0
 
 
 class DeviceError(OSError):
@@ -30,6 +31,7 @@ def open_port(path: str) -> Iterator[int]:
             raise DeviceError(f"Не удалось настроить порт {path}: {error}") from error
 
         try:
+            _wait_for_ready(fd)
             yield fd
         finally:
             with suppress(termios.error):
@@ -51,19 +53,14 @@ def _wait_for_port(fd: int, deadline: float, *, write: bool = False) -> None:
     raise TimeoutError(f"Истекло время ожидания {operation}")
 
 
-def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
-    deadline = monotonic() + timeout
-    pending = memoryview(frame)
-    while pending:
-        _wait_for_port(fd, deadline, write=True)
-        try:
-            written = os.write(fd, pending)
-        except BlockingIOError:
-            continue
-        if written == 0:
-            raise DeviceError("Последовательный порт не принял кадр")
-        pending = pending[written:]
+def _wait_for_ready(fd: int) -> None:
+    deadline = monotonic() + STARTUP_TIMEOUT
+    with suppress(TimeoutError):
+        while _read_reply(fd, deadline) != b"READY":
+            pass
 
+
+def _read_reply(fd: int, deadline: float) -> bytes:
     response = bytearray()
     while True:
         try:
@@ -91,8 +88,24 @@ def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
                 )
             continue
 
-        reply = bytes(response).removesuffix(b"\r")
-        response.clear()
+        return bytes(response).removesuffix(b"\r")
+
+
+def send_frame(fd: int, frame: bytes, timeout: float = 2.0) -> None:
+    deadline = monotonic() + timeout
+    pending = memoryview(frame)
+    while pending:
+        _wait_for_port(fd, deadline, write=True)
+        try:
+            written = os.write(fd, pending)
+        except BlockingIOError:
+            continue
+        if written == 0:
+            raise DeviceError("Последовательный порт не принял кадр")
+        pending = pending[written:]
+
+    while True:
+        reply = _read_reply(fd, deadline)
         if reply == b"READY":
             continue
         if reply == b"OK":

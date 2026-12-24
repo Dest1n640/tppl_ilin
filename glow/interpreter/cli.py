@@ -29,8 +29,11 @@ def main(argv: list[str] | None = None) -> int:
             from .device import open_port, send_frame
 
             with open_port(args.device) as port:
-                for frame in frames:
-                    send_frame(port, frame)
+                for number, frame in enumerate(frames, start=1):
+                    try:
+                        send_frame(port, frame)
+                    except OSError as error:
+                        raise OSError(f"кадр {number}: {error}") from error
             return 0
 
         trace = interpreter.run(source)

@@ -10,15 +10,17 @@ from interpreter.cli import main
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Требуется псевдотерминал Unix")
+READY = b"READY\r\n"
 BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
 
 
 @pytest.mark.parametrize(
-    ("source", "replies", "expected_frames", "expected_waits", "diagnostic"),
+    ("source", "greeting", "replies", "expected_frames", "expected_waits", "diagnostic"),
     [
         pytest.param(
             "leds 2; set all color #010305; set all brightness 50%; "
             "on all; wait 1s; off 0; wait 250ms;",
+            READY,
             (b"OK\r\n", b"OK\n", b"OK\n", b"OK\n", b"OK\n"),
             (
                 BLACK_FRAME,
@@ -33,6 +35,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 8; set 7 color #0000FF; on 7;",
+            READY,
             (b"OK\n", b"OK\n", b"OK\n"),
             (BLACK_FRAME, BLACK_FRAME, b"F" + b"000000" * 7 + b"0000FF\n"),
             (),
@@ -41,56 +44,81 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all; wait 1s; off all;",
+            READY,
             (b"ERR\n",),
             (BLACK_FRAME,),
             (),
-            "{port}: Устройство вернуло ERR\n",
+            "{port}: кадр 1: Устройство вернуло ERR\n",
             id="abort-on-device-error",
         ),
         pytest.param(
             "leds 1; on all;",
+            READY,
             (b"Starting...\r\n",),
             (BLACK_FRAME,),
             (),
-            "{port}: Неожиданный ответ устройства (11 байт): b'Starting...'\n",
+            "{port}: кадр 1: Неожиданный ответ устройства (11 байт): b'Starting...'\n",
             id="unexpected-response",
         ),
         pytest.param(
             "leds 1; on all;",
+            READY,
             (b"X" * 256 + b"\n",),
             (BLACK_FRAME,),
             (),
-            "{port}: Неожиданный ответ устройства (256 байт): " + repr(b"X" * 256) + "\n",
+            "{port}: кадр 1: Неожиданный ответ устройства (256 байт): " + repr(b"X" * 256) + "\n",
             id="response-at-limit",
         ),
         pytest.param(
             "leds 1; on all;",
+            READY,
             (b"\xff" + b"X" * 256,),
             (BLACK_FRAME,),
             (),
-            "{port}: Слишком длинный ответ устройства (лимит 256 байт). "
+            "{port}: кадр 1: Слишком длинный ответ устройства (лимит 256 байт). "
             "Первые 257 байт: " + repr(b"\xff" + b"X" * 256) + "\n",
             id="overlong-response",
         ),
         pytest.param(
             "leds 1; on all;",
+            READY,
             (b"READYOK",),
             (BLACK_FRAME,),
             (),
-            "{port}: Истекло время ожидания ответа устройства. "
+            "{port}: кадр 1: Истекло время ожидания ответа устройства. "
             "До тайм-аута получено 7 байт без перевода строки: b'READYOK'\n",
             id="unterminated-response",
         ),
         pytest.param(
             "leds 1; on all;",
-            (None,),
-            (BLACK_FRAME,),
+            READY,
+            (b"READY\nOK\n", None),
+            (BLACK_FRAME, BLACK_FRAME),
             (),
-            "{port}: Истекло время ожидания ответа устройства\n",
+            "{port}: кадр 2: Истекло время ожидания ответа устройства\n",
             id="response-timeout",
         ),
         pytest.param(
+            "leds 1;",
+            b"Starting...\r\nREADY\r\n",
+            (b"OK\n",),
+            (BLACK_FRAME,),
+            (),
+            "",
+            id="delayed-ready",
+        ),
+        pytest.param(
+            "leds 1;",
+            None,
+            (b"OK\n",),
+            (BLACK_FRAME,),
+            (),
+            "",
+            id="no-ready",
+        ),
+        pytest.param(
             "leds 9;",
+            None,
             (),
             (),
             (),
@@ -99,7 +127,9 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
     ],
 )
-def test_device(source, replies, expected_frames, expected_waits, diagnostic, tmp_path, capsys):
+def test_device(
+    source, greeting, replies, expected_frames, expected_waits, diagnostic, tmp_path, capsys
+):
     import pty
     import tty
 
@@ -110,9 +140,17 @@ def test_device(source, replies, expected_frames, expected_waits, diagnostic, tm
     waits = []
 
     def respond():
+        if not replies:
+            return
+        if greeting:
+            os.write(master, greeting[:-1])
+        assert not select([master], [], [], 0.1)[0], "Первый кадр отправлен слишком рано"
+        if greeting:
+            os.write(master, greeting[-1:])
+
         for reply in replies:
             frame = bytearray()
-            deadline = monotonic() + 3
+            deadline = monotonic() + (1 if greeting else 3)
             while not frame.endswith(b"\n"):
                 readable, _, _ = select([master], [], [], max(0, deadline - monotonic()))
                 assert readable, "Устройство не получило полный кадр"
@@ -128,7 +166,6 @@ def test_device(source, replies, expected_frames, expected_waits, diagnostic, tm
         tty.setraw(slave)
         if replies:
             port = os.ttyname(slave)
-            os.write(master, b"READY\r\n")
         else:
             port = str(tmp_path / "missing-port")
 
