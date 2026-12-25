@@ -15,22 +15,23 @@ from measurement_file import open_csv
 
 def poll(barrier, host, port, fields, deadline, stop):
     barrier.wait()
-    yield None
+    yield True, None
     if port == 5123:
-        yield (1_000_000, 21.375, -100)
+        yield True, (1_000_000, 21.375, -100)
     else:
-        yield (1_000_000, -1, 256, -2_147_483_648)
+        yield False, None
+        yield True, (1_000_000, -1, 256, -2_147_483_648)
 
 
 def open_in_folder(folder, name):
     return open_csv(folder / name)
 
 
-def open_file(name):
+def open_file(signum, name):
     if name == "accel.csv":
-        handler = signal.getsignal(signal.SIGINT)
-        handler(signal.SIGINT, None)
-        handler(signal.SIGINT, None)
+        handler = signal.getsignal(signum)
+        handler(signum, None)
+        handler(signum, None)
     file = BytesIO()
     file.name = name
     return file
@@ -41,6 +42,7 @@ def open_file(name):
     [
         ("--host", " "),
         ("--duration", "-1"),
+        ("--duration", "0"),
         ("--duration", "nan"),
         ("--duration", "inf"),
         ("--connections", "0"),
@@ -56,6 +58,7 @@ def test_invalid_arguments(option, value):
 def test_parallel_collection():
     barrier = Barrier(4, timeout=5)
     stdout = StringIO()
+    stderr = StringIO()
 
     with TemporaryDirectory() as folder:
         root = Path(folder)
@@ -63,6 +66,7 @@ def test_parallel_collection():
             patch("main.open_csv", side_effect=partial(open_in_folder, root)),
             patch("client.poll_sensor", side_effect=partial(poll, barrier)) as sensor,
             redirect_stdout(stdout),
+            redirect_stderr(stderr),
         ):
             assert main.main(["--host", "localhost", "--connections", "2"]) == 0
         assert sorted(c.args[:2] for c in sensor.call_args_list) == [
@@ -83,21 +87,45 @@ def test_parallel_collection():
         "server1: received=4, valid=2, saved=1",
         "server2: received=4, valid=2, saved=1",
     ]
+    assert stderr.getvalue().splitlines() == [
+        "server1: valid=50.0%, anomalies=0, duplicates=1",
+        "server2: valid=50.0%, anomalies=0, duplicates=1",
+    ]
 
 
-def test_interrupt_during_startup():
-    previous = signal.getsignal(signal.SIGINT)
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_interrupt_during_startup(signum):
+    previous = signal.getsignal(signum)
     stdout = StringIO()
+    stderr = StringIO()
 
     with (
-        patch("main.open_csv", side_effect=open_file),
+        patch("main.open_csv", side_effect=partial(open_file, signum)),
         patch("client.socket.create_connection") as connect,
         redirect_stdout(stdout),
+        redirect_stderr(stderr),
     ):
         assert main.main(["--duration", "0.5"]) == 0
         connect.assert_not_called()
-    assert signal.getsignal(signal.SIGINT) == previous
+    assert signal.getsignal(signum) == previous
     assert stdout.getvalue().count("received=0, valid=0, saved=0") == 2
+    assert stderr.getvalue().splitlines() == [
+        "server1: valid=—, anomalies=0, duplicates=0",
+        "server2: valid=—, anomalies=0, duplicates=0",
+    ]
+
+
+def test_start_failure_stops_workers():
+    with (
+        patch("main.open_csv", side_effect=[Mock(), Mock()]),
+        patch("main.MeasurementFile"),
+        patch("main.Thread") as thread,
+        pytest.raises(RuntimeError, match="start failed"),
+    ):
+        thread.return_value.start.side_effect = [None, RuntimeError("start failed")]
+        main.main([])
+    assert all(c.kwargs["target"].stop.is_set() for c in thread.call_args_list)
+    thread.return_value.join.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", ["open", "close"])
@@ -112,7 +140,7 @@ def test_file_error(failure):
     stdout = StringIO()
     with (
         patch("main.open_csv", side_effect=files),
-        patch("client.poll_sensor", return_value=[(1, 2, 3, 4)]),
+        patch("client.poll_sensor", return_value=[(True, (1, 2, 3, 4))]),
         redirect_stderr(errors),
         redirect_stdout(stdout),
     ):

@@ -1,22 +1,14 @@
-from math import isnan
 from pathlib import Path
 from threading import Lock
-from time import time_ns
+
+from outliers import is_anomaly
 
 
 def open_csv(filename):
     path = Path(filename)
     if path.is_file():
-        path.rename(f"{path}.{time_ns()}.bak")
+        path.replace(f"{path}.bak")
     return path.open("xb", buffering=0)
-
-
-def measurement_key(measurement):
-    if len(measurement) == 3:
-        timestamp, temperature, pressure = measurement
-        if isnan(temperature):
-            return timestamp, "nan", pressure
-    return measurement
 
 
 class MeasurementFile:
@@ -25,6 +17,8 @@ class MeasurementFile:
         self._file = file
         self._lock = Lock()
         self._seen = set()
+        self.anomalies = 0
+        self.duplicates = 0
         self._write_row(columns)
 
     def _write_row(self, row):
@@ -37,10 +31,13 @@ class MeasurementFile:
             raise OSError("строка записана частично")
 
     def save_measurement(self, measurement):
-        key = measurement_key(measurement)
         with self._lock:
-            if key in self._seen:
+            if is_anomaly(measurement):
+                self.anomalies += 1
+                return False
+            if measurement in self._seen:
+                self.duplicates += 1
                 return False
             self._write_row(measurement)
-            self._seen.add(key)
+            self._seen.add(measurement)
             return True
