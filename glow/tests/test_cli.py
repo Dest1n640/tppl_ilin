@@ -204,3 +204,18 @@ def test_tokens():
     ]
 
     assert [lexer.next() for _ in expected] == expected
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--baud", "9600"],
+        ["--device", "/dev/missing", "--baud", "12345"],
+    ],
+)
+def test_invalid_baud_arguments(args, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["program.glow", *args])
+
+    assert error.value.code == 2
+    assert "--baud" in capsys.readouterr().err

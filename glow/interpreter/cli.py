@@ -11,7 +11,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Интерпретатор Glow")
     parser.add_argument("filename", metavar="PROGRAM", help="путь к программе Glow")
     parser.add_argument("--device", metavar="PORT", help="путь к последовательному порту")
+    parser.add_argument(
+        "--baud",
+        type=int,
+        choices=(9600, 19200, 38400, 57600, 115200),
+        help="скорость последовательного порта в бодах (по умолчанию 115200)",
+    )
     args = parser.parse_args(argv)
+    if args.baud is not None and args.device is None:
+        parser.error("для --baud нужно указать --device")
 
     filename = args.filename
     try:
@@ -28,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise OSError("Режим устройства поддерживается на Unix")
             from .device import open_port, send_frame
 
-            with open_port(args.device) as port:
+            with open_port(args.device, baud=args.baud) as port:
                 for number, frame in enumerate(frames, start=1):
                     try:
                         send_frame(port, frame)

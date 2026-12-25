@@ -16,26 +16,33 @@ class DeviceError(OSError):
 
 
 @contextmanager
-def open_port(path: str) -> Iterator[int]:
+def open_port(path: str, baud: int | None = None) -> Iterator[int]:
+    if baud is None:
+        baud = 115200
+    speed = getattr(termios, f"B{baud}", None)
+    if not speed:
+        raise DeviceError(f"Система не поддерживает скорость {baud} бод")
+
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     try:
-        try:
-            original = termios.tcgetattr(fd)
-            settings = termios.tcgetattr(fd)
-            tty.cfmakeraw(settings)
-            settings[2] &= ~(termios.CSTOPB | getattr(termios, "CRTSCTS", 0))
-            settings[2] |= termios.CLOCAL | termios.CREAD
-            settings[4] = settings[5] = termios.B115200
-            termios.tcsetattr(fd, termios.TCSANOW, settings)
-        except termios.error as error:
-            raise DeviceError(f"Не удалось настроить порт {path}: {error}") from error
+        original = termios.tcgetattr(fd)
+        settings = termios.tcgetattr(fd)
+        tty.cfmakeraw(settings)
+        settings[2] &= ~(termios.CSTOPB | getattr(termios, "CRTSCTS", 0))
+        settings[2] |= termios.CLOCAL | termios.CREAD
+        settings[4] = settings[5] = speed
+        termios.tcsetattr(fd, termios.TCSANOW, settings)
 
         try:
+            if termios.tcgetattr(fd)[4:6] != [speed, speed]:
+                raise DeviceError(f"Драйвер порта не установил скорость {baud} бод")
             _wait_for_ready(fd)
             yield fd
         finally:
             with suppress(termios.error):
                 termios.tcsetattr(fd, termios.TCSANOW, original)
+    except termios.error as error:
+        raise DeviceError(f"Не удалось настроить порт на {baud} бод: {error}") from error
     finally:
         os.close(fd)
 

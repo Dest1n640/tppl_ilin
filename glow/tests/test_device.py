@@ -15,11 +15,12 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
 
 
 @pytest.mark.parametrize(
-    ("source", "greeting", "replies", "expected_frames", "expected_waits", "diagnostic"),
+    ("source", "baud", "greeting", "replies", "expected_frames", "expected_waits", "diagnostic"),
     [
         pytest.param(
             "leds 2; set all color #010305; set all brightness 50%; "
             "on all; wait 1s; off 0; wait 250ms;",
+            None,
             READY,
             (b"OK\r\n", b"OK\n", b"OK\n", b"OK\n", b"OK\n"),
             (
@@ -35,6 +36,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 8; set 7 color #0000FF; on 7;",
+            9600,
             READY,
             (b"OK\n", b"OK\n", b"OK\n"),
             (BLACK_FRAME, BLACK_FRAME, b"F" + b"000000" * 7 + b"0000FF\n"),
@@ -44,6 +46,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all; wait 1s; off all;",
+            19200,
             READY,
             (b"ERR\n",),
             (BLACK_FRAME,),
@@ -53,6 +56,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all;",
+            38400,
             READY,
             (b"Starting...\r\n",),
             (BLACK_FRAME,),
@@ -62,6 +66,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all;",
+            57600,
             READY,
             (b"X" * 256 + b"\n",),
             (BLACK_FRAME,),
@@ -71,6 +76,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all;",
+            115200,
             READY,
             (b"\xff" + b"X" * 256,),
             (BLACK_FRAME,),
@@ -81,6 +87,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all;",
+            None,
             READY,
             (b"READYOK",),
             (BLACK_FRAME,),
@@ -91,6 +98,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1; on all;",
+            None,
             READY,
             (b"READY\nOK\n", None),
             (BLACK_FRAME, BLACK_FRAME),
@@ -100,6 +108,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 1;",
+            None,
             b"Starting...\r\nREADY\r\n",
             (b"OK\n",),
             (BLACK_FRAME,),
@@ -110,6 +119,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         pytest.param(
             "leds 1;",
             None,
+            None,
             (b"OK\n",),
             (BLACK_FRAME,),
             (),
@@ -118,6 +128,7 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
         ),
         pytest.param(
             "leds 9;",
+            None,
             None,
             (),
             (),
@@ -128,9 +139,10 @@ BLACK_FRAME = b"F" + b"000000" * 8 + b"\n"
     ],
 )
 def test_device(
-    source, greeting, replies, expected_frames, expected_waits, diagnostic, tmp_path, capsys
+    source, baud, greeting, replies, expected_frames, expected_waits, diagnostic, tmp_path, capsys
 ):
     import pty
+    import termios
     import tty
 
     filename = tmp_path / "program.glow"
@@ -155,6 +167,8 @@ def test_device(
                 readable, _, _ = select([master], [], [], max(0, deadline - monotonic()))
                 assert readable, "Устройство не получило полный кадр"
                 frame.extend(os.read(master, 1))
+            speed = getattr(termios, f"B{baud or 115200}")
+            assert termios.tcgetattr(slave)[4:6] == [speed, speed]
             received.append(bytes(frame))
             if reply is not None:
                 os.write(master, reply)
@@ -164,17 +178,23 @@ def test_device(
 
     try:
         tty.setraw(slave)
+        original_speeds = termios.tcgetattr(slave)[4:6]
         if replies:
             port = os.ttyname(slave)
         else:
             port = str(tmp_path / "missing-port")
 
+        args = [str(filename), "--device", port]
+        if baud is not None:
+            args.extend(["--baud", str(baud)])
+
         with ThreadPoolExecutor(max_workers=1) as pool:
             exchange = pool.submit(respond)
             with patch("interpreter.interpreter.sleep", side_effect=record_wait):
-                exit_code = main([str(filename), "--device", port])
+                exit_code = main(args)
             exchange.result(timeout=3)
 
+        assert termios.tcgetattr(slave)[4:6] == original_speeds
         assert not select([master], [], [], 0)[0], "Получен лишний кадр"
     finally:
         os.close(slave)
@@ -186,3 +206,20 @@ def test_device(
     assert exit_code == (1 if diagnostic else 0)
     assert captured.out == ""
     assert captured.err == diagnostic.format(port=port, filename=filename)
+
+
+def test_driver_ignores_baud():
+    import pty
+    import termios
+
+    from interpreter.device import DeviceError, open_port
+
+    master, slave = pty.openpty()
+    try:
+        baud = 9600 if termios.tcgetattr(slave)[5] != termios.B9600 else 115200
+        with patch("termios.tcsetattr"), pytest.raises(DeviceError, match=f"{baud} бод"):
+            with open_port(os.ttyname(slave), baud=baud):
+                pytest.fail("Порт открыт с неверной скоростью")
+    finally:
+        os.close(slave)
+        os.close(master)
